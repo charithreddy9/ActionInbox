@@ -11,7 +11,7 @@ import os
 import re
 import unicodedata
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from pydantic import BaseModel, Field, ValidationError
 
 OLLAMA_URL = "http://127.0.0.1:11434"
@@ -19,6 +19,15 @@ MODEL = os.getenv("ACTIONINBOX_OLLAMA_MODEL", "qwen3:4b")
 MAX_MESSAGES = 5
 MAX_EVENTS = 24
 MAX_EMAIL_CHARS = 9000
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# Email text must go directly to loopback, even with environment proxies.
+urlopen = build_opener(ProxyHandler({}), _NoRedirect()).open
+
 
 class LocalAIUnavailable(RuntimeError):
     pass
@@ -29,12 +38,18 @@ class EmailItem(BaseModel):
     body: str = Field(min_length=1, max_length=32000)
     sent_date: str = Field(default="", max_length=32)
 
+class SourceEvidence(BaseModel):
+    source_id: str
+    quote: str = Field(min_length=8, max_length=350)
+
+
 class AIEvent(BaseModel):
     title: str = Field(min_length=3, max_length=180)
     category: str = Field(min_length=2, max_length=48)
     status: str = Field(min_length=3, max_length=32)
     evidence: str = Field(min_length=8, max_length=350)
     source_ids: list[str] = Field(min_length=1, max_length=5)
+    related_evidence: list[SourceEvidence] = Field(default_factory=list, max_length=MAX_MESSAGES)
     due_date: str = Field(default="", max_length=10)
     priority: str = Field(default="normal", max_length=12)
     reason: str = Field(default="", max_length=240)
@@ -52,6 +67,7 @@ SCHEMA = {
     "properties": {
         "events": {
             "type": "array",
+            "maxItems": MAX_EVENTS,
             "items": {
                 "type": "object",
                 "properties": {
@@ -59,14 +75,25 @@ SCHEMA = {
                     "category": {"type": "string"},
                     "status": {"type": "string", "enum": sorted(STATUS)},
                     "evidence": {"type": "string"},
-                    "source_ids": {"type": "array", "items": {"type": "string"}},
+                    "source_ids": {"type": "array", "items": {"type": "string"},
+                                   "minItems": 1, "maxItems": MAX_MESSAGES},
+                    "related_evidence": {
+                        "type": "array", "maxItems": MAX_MESSAGES,
+                        "items": {
+                            "type": "object",
+                            "properties": {"source_id": {"type": "string"},
+                                           "quote": {"type": "string"}},
+                            "required": ["source_id", "quote"],
+                            "additionalProperties": False,
+                        },
+                    },
                     "due_date": {"type": "string"},
                     "priority": {"type": "string", "enum": sorted(PRIORITIES)},
                     "reason": {"type": "string"},
                     "event_key": {"type": "string"},
                 },
                 "required": ["title", "category", "status", "evidence", "source_ids",
-                             "due_date", "priority", "reason", "event_key"],
+                             "related_evidence", "due_date", "priority", "reason", "event_key"],
                 "additionalProperties": False,
             },
         },
@@ -100,8 +127,13 @@ For each event:
 - evidence: an EXACT, contiguous quotation from the source subject or body.
   The server will reject invented or paraphrased evidence.
 - source_ids: only IDs supplied in the input. For merged events list contributing IDs.
+- related_evidence: for every merged source, give its source_id and an exact
+  quote showing how it relates to this action. Use [] for a single source.
 - due_date: ISO YYYY-MM-DD when substantiated, else empty string. Interpret
-  relative time using the original email sent_date. Never invent a date.
+  relative time using the sent_date of the email that states that deadline.
+  Leave relative deadlines blank if the sent date is missing. A task may share
+  an email or reference with another task and still have a different deadline.
+  Preserve each distinct action and its own deadline. Never invent a date.
 - priority: normal, medium, or high; high only for time-sensitive concerns.
 - reason: brief, grounded explanation of what makes this event actionable.
 - event_key: a stable short semantic identifier for the same event when supported
@@ -122,6 +154,8 @@ def _chat(payload: dict) -> dict:
 
     Never log or echo raw model errors: upstream messages can contain email text.
     """
+    if MODEL.lower().endswith((":cloud", "-cloud")):
+        raise LocalAIUnavailable("Choose a locally installed Ollama model for email analysis.")
     req = Request(OLLAMA_URL + "/api/chat", data=json.dumps(payload).encode(),
                   headers={"Content-Type": "application/json"}, method="POST")
     try:
@@ -210,68 +244,83 @@ def analyze_emails(emails: list[EmailItem]) -> dict:
                       {"emails": input_messages}, ensure_ascii=False)},
                ]}
     raw = _chat(request)
+    if raw.get("done_reason") == "length":
+        raise LocalAIUnavailable("Local AI ran out of output space. Try fewer or shorter emails.")
     try:
         reply = AIEvents.model_validate_json(raw["message"]["content"])
     except (KeyError, TypeError, ValidationError, ValueError) as exc:
         raise LocalAIUnavailable("Local AI output didn't match the expected task format. Retry or use another model.") from exc
 
-    lookup = {m.id: m for m in emails}
+    lookup = {m["id"]: m for m in input_messages}
+    source_text = {
+        m["id"]: (_norm(m["subject"]), _norm(m["body"])) for m in input_messages
+    }
+
+    def has_quote(source_id: str, quote: str) -> bool:
+        normalized = _norm(quote)
+        return bool(normalized) and any(normalized in field for field in source_text[source_id])
+
     suggestions, skipped, seen_keys = [], 0, set()
-    statuses = []
+    non_actionable = 0
     for event in reply.events:
-        if event.status not in STATUS or event.priority not in PRIORITIES:
+        if event.status not in STATUS or event.priority not in PRIORITIES or not event.title.strip():
             skipped += 1
             continue
         sources = list(dict.fromkeys(event.source_ids))
-        if not sources or any(s not in lookup for s in sources):
+        if any(source not in lookup for source in sources):
             skipped += 1
             continue
-        # Evidence must appear verbatim (modulo Unicode/whitespace) in one of
-        # the actually selected messages. Do not invent an action.
-        supported = [
-            src_id for src_id in sources
-            if _norm(event.evidence) in _norm(lookup[src_id].subject + "\n" +
-                                             lookup[src_id].body[:MAX_EMAIL_CHARS])
-        ]
-        if not supported:
+        primary = next((source for source in sources if has_quote(source, event.evidence)), None)
+        if primary is None:
             skipped += 1
             continue
-        statuses.append({"title": event.title, "status": event.status,
-                         "source_ids": sources})
+        quotes = {primary: event.evidence}
+        for entry in event.related_evidence:
+            if entry.source_id in sources and has_quote(entry.source_id, entry.quote):
+                quotes.setdefault(entry.source_id, entry.quote)
+        if len(quotes) != len(sources):
+            skipped += 1
+            continue
         if event.status not in ACTIONABLE:
+            non_actionable += 1
             continue
         category = _clean_category(event.category)
         due_date = _valid_date(event.due_date)
         if event.due_date and not due_date:
             skipped += 1
             continue
-        # Stable for repeated scans of the SAME selected messages. event_key
-        # helps group related emails, but is not trusted as a global unique ID.
-        source_key = "|".join(sorted(sources))
-        event_key = _norm(event.event_key) or _norm(event.evidence)[:130]
-        digest = hashlib.sha256((source_key + "|" + event_key).encode()).hexdigest()
+        # A reference can cover multiple actions. Keep task identity separate
+        # from the shared reference, and scope pasted emails by their content.
+        identity = [
+            sorted(sources), _norm(event.event_key), _norm(event.title), due_date,
+            [_norm(event.evidence)] if not event.event_key.strip() else [],
+        ]
+        if sources == ["pasted_message"]:
+            identity.append(lookup[primary])
+        digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         if digest in seen_keys:
             continue
         seen_keys.add(digest)
-        reasons = [event.reason or "Model-suggested action; verify the email"]
-        reasons.append("Evidence checked against selected email text")
-        if due_date:
-            reasons.append("Model-extracted due date: verify before approving")
-        else:
-            reasons.append("No verified deadline provided")
+        reasons = [event.reason or "Verify the suggested action against the email"]
         suggestions.append({
             "id": digest[:20], "message_hash": digest,
-            "title": event.title, "source_excerpt": event.evidence,
-            "subject": lookup[supported[0]].subject, "category": category,
+            "title": event.title.strip(), "source_excerpt": event.evidence,
+            "subject": lookup[primary]["subject"], "category": category,
             "priority": event.priority, "due_date": due_date,
             "date_expression": None, "model_score": None,
             "needs_review": True, "reasons": reasons,
             "status": event.status, "source_count": len(sources),
             "source_ids": sources, "engine": "local_llm",
+            "sources": [
+                {"id": source, "subject": lookup[source]["subject"], "quote": quotes[source]}
+                for source in sources
+            ],
         })
     return {"suggestions": suggestions, "task_count": len(suggestions),
             "events_detected": len(reply.events), "non_actionable_events":
-                sum(1 for s in statuses if s["status"] not in ACTIONABLE),
+                non_actionable,
             "discarded_unsupported": skipped, "model": MODEL,
             "source_count": len(emails),
+            "truncated_source_count": sum(len(m.body) > MAX_EMAIL_CHARS for m in emails),
+            "event_limit_reached": len(reply.events) == MAX_EVENTS,
             "privacy_note": "Only approved task details are stored locally. Review every suggestion."}

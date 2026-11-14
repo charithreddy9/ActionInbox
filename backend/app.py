@@ -2,6 +2,8 @@
 from __future__ import annotations
 from contextlib import contextmanager
 from datetime import date,datetime,timezone
+from email.parser import HeaderParser
+from email.utils import parsedate_to_datetime
 import json
 import os
 from pathlib import Path
@@ -13,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel,Field
 
-from .nlp import analyze
+from .nlp import analyze, parse_message
 
 ROOT=Path(__file__).resolve().parents[1]
 DB_PATH=Path(os.getenv('ACTIONINBOX_DB',str(ROOT/'data'/'tasks.sqlite3')))
@@ -178,23 +180,41 @@ def ai_gmail(request:GmailAIIn):
         for message_id in request.message_ids:
             msg=get_message(message_id)
             if msg["has_text"]:
-                messages.append(EmailItem(id=msg["id"],subject=msg["subject"],
+                messages.append(EmailItem(id=msg["id"],subject=msg["subject"][:180],
                         body=msg["body"],sent_date=msg["reference_date"] or ""))
         if not messages:
             raise HTTPException(422,"No readable message bodies were selected.")
-        return analyze_emails(messages)
+        result = analyze_emails(messages)
+        result["unreadable_source_count"] = len(request.message_ids) - len(messages)
+        return result
     except GmailUnavailable as exc:raise HTTPException(503,str(exc)) from exc
     except LocalAIUnavailable as exc:raise HTTPException(503,str(exc)) from exc
 
-class TextAIIn(BaseModel):
-    text:str=Field(min_length=1,max_length=32000)
-    subject:str=Field(default="",max_length=180)
-    reference_date:date|None=None
-
 @app.post('/api/ai/text')
-def ai_text(request:TextAIIn):
+def ai_text(request: MessageIn):
     from .local_ai import EmailItem, analyze_emails, LocalAIUnavailable
+
     try:
-        return analyze_emails([EmailItem(id="pasted_message",subject=request.subject,
-           body=request.text,sent_date=str(request.reference_date or ""))])
-    except LocalAIUnavailable as exc:raise HTTPException(503,str(exc)) from exc
+        subject, body = parse_message(request.text, request.format)
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(422, "Enter a readable email message.") from exc
+    reference = request.reference_date
+    if request.format == "eml":
+        sent = HeaderParser().parsestr(request.text).get("Date")
+        if sent and reference is None:
+            try:
+                reference = parsedate_to_datetime(sent).date()
+            except (ValueError, TypeError, OverflowError, IndexError):
+                pass
+    elif not request.subject:
+        first_line, separator, remainder = body.partition("\n")
+        if separator and first_line.lower().startswith("subject:"):
+            subject = first_line[len("subject:"):].strip()[:180]
+            body = remainder.lstrip("\r\n")
+    if not body.strip():
+        raise HTTPException(422, "Enter a readable email message.")
+    try:
+        return analyze_emails([EmailItem(id="pasted_message", subject=request.subject or subject,
+                                         body=body, sent_date=str(reference or ""))])
+    except LocalAIUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc

@@ -9,7 +9,14 @@ const color={payment:'#e9b78b',meeting:'#a58aff',document:'#62ccc1',reply:'#80b9
 const fmt=d=>!d?'No due date':new Date(d+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
 const validISO=d=>/^\d{4}-\d{2}-\d{2}$/.test(d||'');
 async function api(path,options={}) {const res=await fetch('/api'+path,{...options,headers:{'Content-Type':'application/json',...(options.headers||{})}}); const data=await res.json().catch(()=>({}));if(!res.ok)throw new Error(typeof data.detail==='string'?data.detail:`Request failed (${res.status})`);return data;}
-function Category({category}) {return <span className="category" style={{'--tag-color':color[category]||color.other}}>{ICON[category]||'•'} {CAT[category]||'Other'}</span>}
+function Category({category}) {return <span className="category" style={{'--tag-color':color[category]||color.other}}>{ICON[category]||'•'} {CAT[category]||category.replaceAll('_',' ')}</span>}
+function AnalysisCoverage({result}){
+  return <>
+    {result.truncated_source_count>0&&<p>Some email text exceeded the local model limit. Check the original messages for additional tasks.</p>}
+    {result.unreadable_source_count>0&&<p>Some selected emails had no readable body and were skipped.</p>}
+    {result.event_limit_reached&&<p>The analysis reached its event limit. Try smaller batches to check for additional tasks.</p>}
+  </>;
+}
 function App(){
   const [tab,setTab]=useState('analyze');
   const [text,setText]=useState(EXAMPLE),[format,setFormat]=useState('text');
@@ -32,8 +39,8 @@ function App(){
   }catch(e){setError(e.message)}finally{setAiBusy(false)}}
   function updateAiDraft(i,key,value){setAiDrafts(d=>d.map((x,k)=>i===k?{...x,[key]:value}:x))}
   async function approveAI(i){const d=aiDrafts[i];setAiSaving(d.id);setError('');try{
-    await api('/tasks',{method:'POST',body:JSON.stringify({id:d.id,message_hash:d.message_hash,title:d.title,source_excerpt:d.source_excerpt,subject:d.subject,category:d.category,priority:d.priority,due_date:d.due_date||null})});
-    setAiDrafts(x=>x.filter((_,k)=>k!==i));await refresh();flash('Approved AI suggestion saved to your task board.');
+    await api('/tasks',{method:'POST',body:JSON.stringify({id:d.id,message_hash:d.message_hash,title:d.title.trim(),source_excerpt:d.source_excerpt,subject:d.subject,category:d.category,priority:d.priority,due_date:d.due_date||null})});
+    setAiDrafts(list=>list.filter(item=>item.id!==d.id));await refresh();flash('Approved AI suggestion saved to your task board.');
   }catch(e){setError(e.message)}finally{setAiSaving('')}}
   async function refreshGmail(){try{setGmailStatus(await api('/gmail/status'))}catch(e){setError(e.message)}}
   async function loadGmail(){setGmailBusy(true);setGmailMessage(null);setError('');try{const r=await api('/gmail/messages?'+new URLSearchParams({q:gmailQuery,limit:'10'}));setGmailRows(r.messages);setSelectedGmail([]);setAiResult(null);setAiDrafts([]);flash('Loaded '+r.count+' email headers. No email body was loaded.')}catch(e){setError(e.message)}finally{setGmailBusy(false)}}
@@ -47,9 +54,18 @@ function App(){
   const high=active.filter(t=>t.priority==='high').length;
   const near=active.filter(t=>t.due_date&& (Date.parse(t.due_date+'T23:59:59')-Date.now())<7*86400000).length;
   const visible=useMemo(()=>tasks.filter(t=>(filter==='all'||(filter==='active'?!t.done:t.done))&&((t.title+' '+t.subject+' '+t.category).toLowerCase().includes(search.toLowerCase()))),[tasks,filter,search]);
-  async function analyze(){setRunning(true);setError('');setNotice('');try{const input=text.startsWith('Subject:')&&format==='text'?text.replace(/^Subject:[^\n]*\n\n?/,''):text;const result=await api('/analyze',{method:'POST',body:JSON.stringify({text:input,format,subject:gmailSubject,reference_date:gmailReferenceDate})});setReview(result);setDrafts(result.suggestions);flash(result.suggestions.length?`Found ${result.suggestions.length} possible ${result.suggestions.length===1?'task':'tasks'}. Review each one before saving.`:'No clear action requests found. Nothing was added.')}catch(e){setError(e.message)}finally{setRunning(false)}}
+  async function analyze(){
+    setRunning(true);setError('');setNotice('');
+    try{
+      const result=await api('/ai/text',{method:'POST',body:JSON.stringify({
+        text,format,subject:gmailSubject,reference_date:gmailReferenceDate
+      })});
+      setReview(result);setDrafts(result.suggestions);
+      flash(result.task_count?`Found ${result.task_count} possible tasks. Review each one before saving.`:'No supported action requests found. Nothing was added.');
+    }catch(e){setError(e.message)}finally{setRunning(false)}
+  }
   function updateDraft(i,field,value){setDrafts(list=>list.map((d,k)=>k===i?{...d,[field]:value}:d))}
-  async function approve(i){const d=drafts[i];setSaving(d.id);setError('');try{await api('/tasks',{method:'POST',body:JSON.stringify({id:d.id,message_hash:d.message_hash,title:d.title,source_excerpt:d.source_excerpt,subject:d.subject,category:d.category,priority:d.priority,due_date:d.due_date||null})});setDrafts(list=>list.filter((_,k)=>k!==i));await refresh();flash('Task saved. You can edit or complete it from the task board.')}catch(e){setError(e.message)}finally{setSaving('')}}
+  async function approve(i){const d=drafts[i];setSaving(d.id);setError('');try{await api('/tasks',{method:'POST',body:JSON.stringify({id:d.id,message_hash:d.message_hash,title:d.title.trim(),source_excerpt:d.source_excerpt,subject:d.subject,category:d.category,priority:d.priority,due_date:d.due_date||null})});setDrafts(list=>list.filter(item=>item.id!==d.id));await refresh();flash('Task saved. You can edit or complete it from the task board.')}catch(e){setError(e.message)}finally{setSaving('')}}
   async function toggle(t){try{await api('/tasks/'+t.id,{method:'PATCH',body:JSON.stringify({done:!t.done})});await refresh()}catch(e){setError(e.message)}}
   async function remove(t){if(!window.confirm('Remove this task?'))return;try{await api('/tasks/'+t.id,{method:'DELETE'});await refresh()}catch(e){setError(e.message)}}
   async function changeTask(t,field,value){try{await api('/tasks/'+t.id,{method:'PATCH',body:JSON.stringify({[field]:value})});await refresh()}catch(e){setError(e.message)}}
@@ -75,16 +91,17 @@ function App(){
         <h1>Turn your emails into <em>done.</em></h1>
         <p className="lead">Not every message deserves a task. ActionInbox helps you find the important ones, understand what’s due, and stay in control.</p>
         <div className="stats"><div className="stat"><span>OPEN TASKS</span><strong>{active.length.toString().padStart(2,'0')}</strong><small>Ready when you are</small></div><div className="stat"><span>UPCOMING / OVERDUE</span><strong>{near.toString().padStart(2,'0')}</strong><small>Within 7 days or past due</small></div><div className="stat"><span>COMPLETED</span><strong>{completed.length.toString().padStart(2,'0')}</strong><small>Every little win counts</small></div></div>
-        <section className="panel"><div className="panel-heading"><div><div className="number">01</div><h2>Bring in a message</h2><p>Paste email text, or import a small .eml / .txt file.</p></div><label className="upload-btn"><FileUp size={17}/> Import file<input type="file" accept=".eml,.txt,text/plain,message/rfc822" onChange={readFile}/></label></div>
+        <section className="panel"><div className="panel-heading"><div><div className="number">01</div><h2>Bring in a message</h2><p>Paste email text, or import a small .eml / .txt file.</p></div><label className="upload-btn"><FileUp size={17}/> Import file<input type="file" accept=".eml,.txt,text/plain,message/rfc822" disabled={running} onChange={readFile}/></label></div>
           <label className="field-label" htmlFor="email">MESSAGE CONTENT</label>
-          <textarea id="email" spellCheck="false" value={text} onChange={e=>{setText(e.target.value);setGmailSubject('');setGmailReferenceDate(null);setFormat('text')}} placeholder="Paste a message asking you to do something…" maxLength={32000}/>
-          <div className="panel-actions"><span><ShieldCheck size={15}/> We analyze the text on your computer. Nothing is saved yet.</span><button className="primary" onClick={analyze} disabled={running||!text.trim()}>{running?'Looking for actions…':'Find action items'} <ArrowRight size={17}/></button></div>
+          <textarea id="email" spellCheck="false" disabled={running} value={text} onChange={e=>{setText(e.target.value);setGmailSubject('');setGmailReferenceDate(null);setFormat('text')}} placeholder="Paste a message asking you to do something…" maxLength={32000}/>
+          <div className="panel-actions"><span><ShieldCheck size={15}/> Requires a local Ollama model. Tasks are saved after approval.</span><button className="primary" onClick={analyze} disabled={running||!!saving||!text.trim()}>{running?'Looking for actions…':'Find action items'} <ArrowRight size={17}/></button></div>
         </section>
         {review&&<section className="panel suggestions"><div className="panel-heading"><div><div className="number">02</div><h2>Review what we found</h2><p>These are suggestions, not automatic decisions. Correct anything that looks off.</p></div><span className="pill">{drafts.length} TO REVIEW</span></div>
+          <AnalysisCoverage result={review}/>
           {!drafts.length&&<div className="empty"><CopyCheck size={25}/><h3>Nothing left to review</h3><p>You can try another message or open the task board.</p><button className="secondary" onClick={()=>setTab('tasks')}>View tasks <ArrowUpRight size={15}/></button></div>}
-          {drafts.map((d,i)=><article className="suggestion" key={d.id}><div className="suggest-top"><Category category={d.category}/><span className={'priority '+d.priority}>{d.priority.toUpperCase()} PRIORITY</span></div><label className="field-label">SUGGESTED TASK <span>EDITABLE</span></label><input className="title-input" value={d.title} onChange={e=>updateDraft(i,'title',e.target.value)}/><blockquote>“{d.source_excerpt}”</blockquote>
-             <div className="edit-row"><label>Category<select value={d.category} onChange={e=>updateDraft(i,'category',e.target.value)}>{Object.keys(CAT).map(k=><option value={k} key={k}>{CAT[k]}</option>)}</select></label><label>Due date<input type="date" value={d.due_date||''} onChange={e=>updateDraft(i,'due_date',e.target.value||null)}/></label><label>Priority<select value={d.priority} onChange={e=>updateDraft(i,'priority',e.target.value)}>{['normal','medium','high'].map(k=><option key={k}>{k}</option>)}</select></label></div>
-             <div className="suggest-footer"><span><ShieldCheck size={14}/> {d.reasons.join(' · ')} · Model score is not correctness probability</span><div><button className="quiet" onClick={()=>setDrafts(list=>list.filter((_,k)=>k!==i))}>Dismiss</button><button className="approve" disabled={saving===d.id||d.title.trim().length<2} onClick={()=>approve(i)}><Plus size={16}/> {saving===d.id?'Saving…':'Approve task'}</button></div></div></article>)}
+          {drafts.map((d,i)=><article className="suggestion" key={d.id}><div className="suggest-top"><Category category={d.category}/><span className={'priority '+d.priority}>{d.priority.toUpperCase()} PRIORITY</span></div><label className="field-label">SUGGESTED TASK <span>EDITABLE</span></label><input className="title-input" value={d.title} maxLength={180} onChange={e=>updateDraft(i,'title',e.target.value)}/><blockquote>“{d.source_excerpt}”</blockquote>
+             <div className="edit-row"><label>Category<input value={d.category} maxLength={40} onChange={e=>updateDraft(i,'category',e.target.value.toLowerCase().replace(/[^a-z0-9_]/g,'_'))}/></label><label>Due date<input type="date" value={d.due_date||''} onChange={e=>updateDraft(i,'due_date',e.target.value||null)}/></label><label>Priority<select value={d.priority} onChange={e=>updateDraft(i,'priority',e.target.value)}>{['normal','medium','high'].map(k=><option key={k}>{k}</option>)}</select></label></div>
+             <div className="suggest-footer"><span><ShieldCheck size={14}/> {d.reasons.join(' · ')}</span><div><button className="quiet" onClick={()=>setDrafts(list=>list.filter((_,k)=>k!==i))}>Dismiss</button><button className="approve" disabled={!!saving||running||d.title.trim().length<2||d.category.length<2} onClick={()=>approve(i)}><Plus size={16}/> {saving===d.id?'Saving…':'Approve task'}</button></div></div></article>)}
         </section>}
         <div className="hint"><div><Mail size={19}/><strong>Start with the example above.</strong></div><p>It includes three separate requests. Try changing the wording or adding deadlines to see how the extraction behaves. For real emails, review everything before approving.</p></div>
       </div>}
@@ -113,26 +130,30 @@ function App(){
           <div className="radar-actions"><button className="secondary" onClick={refreshAI}>Check local AI</button><span>{aiStatus?.available?(aiStatus.model_installed?'Installed (inference not yet verified): ':'Model not installed: ')+aiStatus.model:'Ollama not running'}</span></div>
           {!aiStatus?.available&&<p className="radar-empty">Start Ollama on this computer and install the model using <code>ollama pull qwen3:4b</code>.</p>}
           <p className="radar-empty">Selected: {selectedGmail.length}/5. First use Choose an email → Find emails to list candidates.</p>
-          <button className="primary" disabled={aiBusy||!selectedGmail.length||!aiStatus?.model_installed} onClick={analyzeGmailWithAI}>{aiBusy?'Analyzing locally…':'Analyze selected emails with local AI'} <ArrowRight size={16}/></button>
+          <button className="primary" disabled={aiBusy||!!aiSaving||gmailBusy||!selectedGmail.length||!aiStatus?.model_installed} onClick={analyzeGmailWithAI}>{aiBusy?'Analyzing locally…':'Analyze selected emails with local AI'} <ArrowRight size={16}/></button>
           {aiResult&&<div className="ai-summary"><strong>{aiResult.task_count} tasks</strong><span>{aiResult.events_detected} events examined · {aiResult.non_actionable_events} non-actionable · {aiResult.discarded_unsupported} unsupported suggestions rejected</span></div>}
+          {aiResult&&<AnalysisCoverage result={aiResult}/>}
           {aiDrafts.length>0&&<div className="radar-list">{aiDrafts.map((d,i)=><article className="radar-item" key={d.id}>
             <div className="radar-meta"><span className="radar-type">{d.category.replaceAll('_',' ')}</span><span>{d.status.replaceAll('_',' ')} · {d.source_count} source email(s)</span></div>
             <label className="field-label">SUGGESTED TASK — EDITABLE</label><input className="title-input" value={d.title} maxLength={180} onChange={e=>updateAiDraft(i,'title',e.target.value)}/>
-            <blockquote>“{d.source_excerpt}”</blockquote>
+            {d.sources.map(source=><div key={source.id}>
+              <strong>{source.subject}</strong>
+              <blockquote>“{source.quote}”</blockquote>
+            </div>)}
             <div className="edit-row">
               <label>Category<input value={d.category} maxLength={40} onChange={e=>updateAiDraft(i,'category',e.target.value.toLowerCase().replace(/[^a-z0-9_]/g,'_'))}/></label>
               <label>Due date<input type="date" value={d.due_date||''} onChange={e=>updateAiDraft(i,'due_date',e.target.value||null)}/></label>
               <label>Priority<select value={d.priority} onChange={e=>updateAiDraft(i,'priority',e.target.value)}>{['normal','medium','high'].map(p=><option key={p} value={p}>{p}</option>)}</select></label>
             </div><p>{d.reasons.join(' · ')}</p>
-            <div className="radar-actions"><button className="quiet" onClick={()=>setAiDrafts(ds=>ds.filter((_,k)=>k!==i))}>Dismiss</button><button className="approve" disabled={aiSaving===d.id||d.title.trim().length<3||d.category.length<2} onClick={()=>approveAI(i)}>{aiSaving===d.id?'Saving…':'Approve task'} <Plus size={15}/></button></div>
+            <div className="radar-actions"><button className="quiet" onClick={()=>setAiDrafts(ds=>ds.filter((_,k)=>k!==i))}>Dismiss</button><button className="approve" disabled={!!aiSaving||d.title.trim().length<3||d.category.length<2} onClick={()=>approveAI(i)}>{aiSaving===d.id?'Saving…':'Approve task'} <Plus size={15}/></button></div>
           </article>)}</div>}
           {aiResult&&aiResult.task_count===0&&<p className="radar-empty">No supported actionable tasks found. Try another email or review the source manually.</p>}
         </section>}
         {gmailStatus?.connected&&<section className="panel">
           <h2>Choose an email</h2><p>Search up to 10 emails. First we load only their subjects, senders, and dates.</p>
-          <div className="gmail-presets">{[['all','Recent'],['payments','Payments'],['subscriptions','Subscriptions'],['trials','Free trials']].map(([id,label])=><button key={id} className={gmailPreset===id?'active':''} onClick={()=>{setGmailPreset(id);setGmailQuery(PRESETS[id]);setGmailRows([]);setGmailMessage(null)}}>{label}</button>)}</div><div className="gmail-search"><input aria-label="Gmail search query" value={gmailQuery} maxLength={120} onChange={e=>setGmailQuery(e.target.value)}/><button className="primary" disabled={gmailBusy} onClick={loadGmail}>{gmailBusy?'Loading…':'Find emails'}</button></div>
+          <div className="gmail-presets">{[['all','Recent'],['payments','Payments'],['subscriptions','Subscriptions'],['trials','Free trials']].map(([id,label])=><button key={id} className={gmailPreset===id?'active':''} onClick={()=>{setGmailPreset(id);setGmailQuery(PRESETS[id]);setGmailRows([]);setSelectedGmail([]);setGmailMessage(null)}}>{label}</button>)}</div><div className="gmail-search"><input aria-label="Gmail search query" value={gmailQuery} maxLength={120} onChange={e=>setGmailQuery(e.target.value)}/><button className="primary" disabled={gmailBusy||aiBusy||!!aiSaving} onClick={loadGmail}>{gmailBusy?'Loading…':'Find emails'}</button></div>
           <div className="gmail-results">{gmailRows.map(m=><div className="ai-email-choice" key={m.id}><label><input type="checkbox" checked={selectedGmail.includes(m.id)} disabled={!selectedGmail.includes(m.id)&&selectedGmail.length>=5} onChange={e=>setSelectedGmail(list=>e.target.checked?[...list,m.id]:list.filter(id=>id!==m.id))} aria-label={'Select '+m.subject+' for local AI'}/><span>Select for AI</span></label><button onClick={()=>pickGmail(m.id)} disabled={gmailBusy}><strong>{m.subject}</strong><span>{m.sender} · {m.date}</span></button></div>)}</div>
-          {gmailMessage&&<div className="gmail-preview"><h3>{gmailMessage.subject}</h3><p>{gmailMessage.sender}</p><pre>{gmailMessage.body||'No readable text body.'}</pre><button className="primary" onClick={useGmailMessage} disabled={!gmailMessage.has_text}>Analyze this email <ArrowRight size={16}/></button></div>}
+          {gmailMessage&&<div className="gmail-preview"><h3>{gmailMessage.subject}</h3><p>{gmailMessage.sender}</p><pre>{gmailMessage.body||'No readable text body.'}</pre><button className="primary" onClick={useGmailMessage} disabled={!gmailMessage.has_text||running}>Analyze this email <ArrowRight size={16}/></button></div>}
         </section>}
       </div>}
       {tab==='tasks'&&<div className="content"><div className="eyebrow"><span className="tiny-line"/> YOUR WORK IN ONE PLACE</div><h1>Less scrolling. <em>More progress.</em></h1><p className="lead">Only tasks you've explicitly approved appear here. You can mark them complete, edit them, or export a copy.</p>

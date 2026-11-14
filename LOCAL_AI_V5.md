@@ -1,17 +1,17 @@
 # ActionInbox v5 — Local Model Email Intelligence
 
-**Development branch:** `feature/llm-email-intelligence`. The v4 rule-based radar is preserved. v5 adds a separate **Local AI** panel under Gmail.
+**Development branch:** `feature/llm-email-intelligence`. The v4 rule-based radar is preserved. The **Analyze** screen uses the local model for pasted or imported email, and **Local AI** under Gmail handles selected messages in a batch.
 
 ## What is implemented
 - Select **1–5 messages** from Gmail's manually searched metadata list.
 - Read selected bodies through the existing **read-only Gmail API** and send them to a local Ollama model, **not a hosted AI API**.
-- Model reasons over full message context and returns **zero, one or multiple distinct action suggestions**, free-form categories, dates, statuses, evidence and source IDs.
+- Model reasons over the supplied message context and returns **zero, one or multiple distinct action suggestions**, free-form categories, dates, statuses, evidence and source IDs.
 - One model pass can group related selected emails (requires model correctness; output is reviewed).
-- Server validates schema, IDs, categories, ISO dates, and **verbatim evidence**; rejects unsupported claims where possible.
+- Each grouped suggestion shows the subject and a checked quote for every contributing email. The server rejects groups with missing or unsupported source evidence.
 - Review, edit and explicitly approve suggestions; approved records go to existing SQLite task board. Scans and draft suggestions do **not** persist.
-- Repeated analysis of identical selected message sets produces stable IDs; SQLite's primary key blocks identical approvals.
+- Unchanged model suggestions from the same sources produce stable IDs. SQLite rejects duplicate approvals for those IDs.
 
-**Current limitations:** Real semantic accuracy is model-dependent and not yet benchmarked on a representative corpus. Evidence validation ensures the quote exists, not that conclusions are correct or dates were assigned to the right task. The model output is capped at 24 events; tasks beyond that must be flagged for further review. When analyzing related messages, select them **in the same batch**. Identical events across differing selections are not guaranteed deduplicated. Old keyword Radar remains available as a separate manual feature. Email account switching is **not yet implemented**.
+**Current limitations:** Real semantic accuracy is model-dependent and not yet benchmarked on a representative corpus. Evidence validation ensures the quote exists, not that conclusions are correct or dates were assigned to the right task. The review screen flags input truncation (9,000 body characters per message), unreadable Gmail messages, and the 24-event output limit. When analyzing related messages, select them **in the same batch**. Identical events across differing selections are not guaranteed deduplicated. Old keyword Radar remains available as a separate manual feature. Email account switching is **not yet implemented**.
 
 ## Windows local setup
 
@@ -40,7 +40,7 @@ cd C:\Users\ysaic\ActionInbox\frontend
 npm run dev
 ```
 
-Visit http://127.0.0.1:5173 → Gmail (optional) → Choose an email → Find emails. Select checkboxes next to up to five emails, then use **Local AI → Analyze selected emails** and approve only correct suggestions. No Gmail token migration is required.
+Visit http://127.0.0.1:5173 and use **Analyze** to paste a message or import a .txt or .eml file. For batches, use Gmail (optional) → Choose an email → Find emails. Select checkboxes next to up to five emails, then use **Local AI → Analyze selected emails** and approve only correct suggestions. No Gmail token migration is required.
 
 **Privacy:** Keep `credentials.json` and `data/gmail-token.json` private. Do not expose FastAPI or Ollama outside localhost. The existing OAuth account remains connected. Email text is processed locally, but an installed model's own behavior must still be evaluated; model-generated content is always untrusted until reviewed.
 

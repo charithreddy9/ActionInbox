@@ -16,7 +16,7 @@ I built ActionInbox to turn that information into reviewable actions without han
 
 ## v5: Model-driven email understanding (experimental)
 
-The **Local AI** panel is a new path alongside the older rule-based Smart Inbox Radar. A user manually searches Gmail, selects **1–5 messages**, and requests analysis. The selected bodies are sent to an installed **local Ollama model** on the user's computer.
+Use **Analyze** for pasted or imported messages. The **Local AI** panel in Gmail can analyze multiple related messages together. A user manually searches Gmail, selects **1–5 messages**, and requests analysis. The selected bodies are sent to an installed **local Ollama model** on the user's computer.
 
 The language model is instructed to:
 - Extract **zero, one, or multiple** independent actionable items from selected emails.
@@ -51,7 +51,7 @@ flowchart LR
 - Model grouping works on the currently selected batch and is not guaranteed across different selections.
 - Quote checks verify that evidence text exists, **not** whether the inferred task and date are correct.
 - Dates are currently represented as dates, not guaranteed timezone-aware appointment times.
-- The schema caps output at 24 events per analysis. Bigger batches need explicit pagination/incomplete-output handling.
+- The schema caps output at 24 events per analysis. The review screen flags that limit and truncated input.
 - The legacy rule-based Smart Inbox Radar is still available as a separate feature.
 - Gmail account switching and account-scoped task tracking are **future milestones**.
 
@@ -89,7 +89,7 @@ npm install
 npm run dev
 ```
 
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173). For Gmail OAuth setup use [GMAIL_SETUP.md](GMAIL_SETUP.md). On the Gmail screen, search for messages, select up to five, then use **Local AI → Analyze selected emails**.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173) and use **Analyze** for pasted or imported email. For Gmail OAuth setup use [GMAIL_SETUP.md](GMAIL_SETUP.md). On the Gmail screen, search for messages, select up to five, then use **Local AI → Analyze selected emails**.
 
 You can also test local AI on fictional pasted text using the API without connecting Gmail.
 
