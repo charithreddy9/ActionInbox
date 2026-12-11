@@ -31,8 +31,20 @@ function App(){
     setAiResult(r);setAiDrafts(r.suggestions);flash('Local AI found '+r.task_count+' reviewable tasks in '+r.source_count+' emails. Nothing saved.');
   }catch(e){setError(e.message)}finally{setAiBusy(false)}}
   function updateAiDraft(i,key,value){setAiDrafts(d=>d.map((x,k)=>i===k?{...x,[key]:value}:x))}
+  function dismissUpdate(u){
+    setAiResult(r=>r && {...r, updates:r.updates.filter(x=>x!==u)})
+  }
+  async function approveUpdate(u){
+    setAiSaving(u.task_id);setError('')
+    try{
+      await api('/tasks/'+u.task_id+'/approve',{method:'POST',body:JSON.stringify(u)})
+      dismissUpdate(u)
+      await refresh()
+      flash('Commitment updated. Review its history on the task board.')
+    }catch(e){setError(e.message)}finally{setAiSaving('')}
+  }
   async function approveAI(i){const d=aiDrafts[i];setAiSaving(d.id);setError('');try{
-    await api('/tasks',{method:'POST',body:JSON.stringify({id:d.id,message_hash:d.message_hash,title:d.title,source_excerpt:d.source_excerpt,subject:d.subject,category:d.category,priority:d.priority,due_date:d.due_date||null})});
+    await api('/tasks',{method:'POST',body:JSON.stringify({id:d.id,identity:d.identity,message_hash:d.message_hash,title:d.title,source_excerpt:d.source_excerpt,subject:d.subject,category:d.category,priority:d.priority,due_date:d.due_date||null})});
     setAiDrafts(x=>x.filter((_,k)=>k!==i));await refresh();flash('Approved AI suggestion saved to your task board.');
   }catch(e){setError(e.message)}finally{setAiSaving('')}}
   async function refreshGmail(){try{setGmailStatus(await api('/gmail/status'))}catch(e){setError(e.message)}}
@@ -115,6 +127,17 @@ function App(){
           <p className="radar-empty">Selected: {selectedGmail.length}/5. First use Choose an email → Find emails to list candidates.</p>
           <button className="primary" disabled={aiBusy||!selectedGmail.length||!aiStatus?.model_installed} onClick={analyzeGmailWithAI}>{aiBusy?'Analyzing locally…':'Analyze selected emails with local AI'} <ArrowRight size={16}/></button>
           {aiResult&&<div className="ai-summary"><strong>{aiResult.task_count} tasks</strong><span>{aiResult.events_detected} events examined · {aiResult.non_actionable_events} non-actionable · {aiResult.discarded_unsupported} unsupported suggestions rejected</span></div>}
+          {aiResult?.conflicts>0&&<p role="alert">Skipped {aiResult.conflicts} conflicting events. Review the original messages.</p>}
+          {aiResult?.updates?.map(u=><article className="radar-item" key={u.task_id}>
+            <div className="radar-meta"><strong>Proposed change · {u.action}</strong></div>
+            <h3>{u.title}</h3>
+            <p>{fmt(u.previous)} → {u.due_date ? fmt(u.due_date) : u.action}</p>
+            <blockquote>“{u.excerpt}”</blockquote>
+            <div className="radar-actions">
+              <button className="quiet" onClick={()=>dismissUpdate(u)}>Dismiss</button>
+              <button className="approve" disabled={!!aiSaving} onClick={()=>approveUpdate(u)}>Approve change</button>
+            </div>
+          </article>)}
           {aiDrafts.length>0&&<div className="radar-list">{aiDrafts.map((d,i)=><article className="radar-item" key={d.id}>
             <div className="radar-meta"><span className="radar-type">{d.category.replaceAll('_',' ')}</span><span>{d.status.replaceAll('_',' ')} · {d.source_count} source email(s)</span></div>
             <label className="field-label">SUGGESTED TASK — EDITABLE</label><input className="title-input" value={d.title} maxLength={180} onChange={e=>updateAiDraft(i,'title',e.target.value)}/>
@@ -126,7 +149,7 @@ function App(){
             </div><p>{d.reasons.join(' · ')}</p>
             <div className="radar-actions"><button className="quiet" onClick={()=>setAiDrafts(ds=>ds.filter((_,k)=>k!==i))}>Dismiss</button><button className="approve" disabled={aiSaving===d.id||d.title.trim().length<3||d.category.length<2} onClick={()=>approveAI(i)}>{aiSaving===d.id?'Saving…':'Approve task'} <Plus size={15}/></button></div>
           </article>)}</div>}
-          {aiResult&&aiResult.task_count===0&&<p className="radar-empty">No supported actionable tasks found. Try another email or review the source manually.</p>}
+          {aiResult&&aiResult.task_count===0&&!aiResult.updates?.length&&<p className="radar-empty">No supported actionable tasks found. Try another email or review the source manually.</p>}
         </section>}
         {gmailStatus?.connected&&<section className="panel">
           <h2>Choose an email</h2><p>Search up to 10 emails. First we load only their subjects, senders, and dates.</p>
@@ -137,7 +160,13 @@ function App(){
       </div>}
       {tab==='tasks'&&<div className="content"><div className="eyebrow"><span className="tiny-line"/> YOUR WORK IN ONE PLACE</div><h1>Less scrolling. <em>More progress.</em></h1><p className="lead">Only tasks you've explicitly approved appear here. You can mark them complete, edit them, or export a copy.</p>
         <div className="board-head"><div className="seg">{[['active','Open'],['done','Completed'],['all','All tasks']].map(([k,label])=><button key={k} className={filter===k?'active':''} onClick={()=>setFilter(k)}>{label}</button>)}</div><div className="board-actions"><label className="search"><Search size={16}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Find a task"/></label><button className="export" onClick={exportCsv} disabled={!tasks.length}><Download size={16}/> Export CSV</button></div></div>
-        <div className="task-list">{visible.map(t=><article className={'task '+(t.done?'done':'')} key={t.id}><button className={'checkbox '+(t.done?'checked':'')} onClick={()=>toggle(t)} aria-label={t.done?'Mark as not done':'Mark complete'}>{t.done&&<Check size={17}/>}</button><div className="task-body"><input aria-label="Task title" title="Edit task title" value={t.title} onChange={e=>setTasks(list=>list.map(x=>x.id===t.id?{...x,title:e.target.value}:x))} onBlur={e=>{if(e.target.value.trim())changeTask(t,'title',e.target.value);else refresh()}} onKeyDown={e=>{if(e.key==='Enter')e.target.blur()}}/><div className="task-meta"><Category category={t.category}/><span><CalendarDays size={14}/> {fmt(t.due_date)}</span><span className={'priority '+t.priority}>{t.priority}</span></div><details><summary>Where this came from</summary><div className="origin">{t.source_excerpt}{t.subject&&<small>Subject: {t.subject}</small>}<div className="edit-row task-edit"><label>Due date<input type="date" value={t.due_date||""} onChange={e=>changeTask(t,"due_date",e.target.value||null)}/></label><label>Priority<select value={t.priority} onChange={e=>changeTask(t,"priority",e.target.value)}>{["normal","medium","high"].map(p=><option value={p} key={p}>{p}</option>)}</select></label><label>Category<select value={t.category} onChange={e=>changeTask(t,"category",e.target.value)}>{[...new Set([...Object.keys(CAT),t.category])].map(p=><option value={p} key={p}>{CAT[p]||p.replaceAll('_',' ')}</option>)}</select></label></div></div></details></div><button className="delete" onClick={()=>remove(t)} aria-label="Remove task"><Trash2 size={17}/></button></article>)}
+        <div className="task-list">{visible.map(t=><article className={'task '+(t.done?'done':'')} key={t.id}><button className={'checkbox '+(t.done?'checked':'')} onClick={()=>toggle(t)} aria-label={t.done?'Mark as not done':'Mark complete'}>{t.done&&<Check size={17}/>}</button><div className="task-body"><input aria-label="Task title" title="Edit task title" value={t.title} onChange={e=>setTasks(list=>list.map(x=>x.id===t.id?{...x,title:e.target.value}:x))} onBlur={e=>{if(e.target.value.trim())changeTask(t,'title',e.target.value);else refresh()}} onKeyDown={e=>{if(e.key==='Enter')e.target.blur()}}/><div className="task-meta"><Category category={t.category}/><span><CalendarDays size={14}/> {fmt(t.due_date)}</span><span className={'priority '+t.priority}>{t.priority}</span></div>{t.history?.length>0&&<details>
+          <summary>Commitment history · {t.history.at(-1).action}</summary>
+          <ol>{t.history.map((h,i)=><li key={i}>
+            <strong>{h.action}</strong> · {new Date(h.at).toLocaleString()} · {fmt(h.due_date)}
+            {h.excerpt&&<blockquote>“{h.excerpt}”</blockquote>}
+          </li>)}</ol>
+        </details>}<details><summary>Where this came from</summary><div className="origin">{t.source_excerpt}{t.subject&&<small>Subject: {t.subject}</small>}<div className="edit-row task-edit"><label>Due date<input type="date" value={t.due_date||""} onChange={e=>changeTask(t,"due_date",e.target.value||null)}/></label><label>Priority<select value={t.priority} onChange={e=>changeTask(t,"priority",e.target.value)}>{["normal","medium","high"].map(p=><option value={p} key={p}>{p}</option>)}</select></label><label>Category<select value={t.category} onChange={e=>changeTask(t,"category",e.target.value)}>{[...new Set([...Object.keys(CAT),t.category])].map(p=><option value={p} key={p}>{CAT[p]||p.replaceAll('_',' ')}</option>)}</select></label></div></div></details></div><button className="delete" onClick={()=>remove(t)} aria-label="Remove task"><Trash2 size={17}/></button></article>)}
           {!visible.length&&<div className="empty large"><ClipboardList size={34}/><h3>{tasks.length?'No tasks match this view':'Your task board is ready'}</h3><p>{tasks.length?'Try a different filter.':'Analyze a message, review the suggestions, and approve the tasks you want to keep.'}</p><button className="primary" onClick={()=>setTab('analyze')}>Find tasks <ArrowRight size={15}/></button></div>}</div>
       </div>}
       {tab==='evaluation'&&<div className="content"><div className="eyebrow"><span className="tiny-line"/> MEASUREMENT BEFORE MARKETING</div><h1>What works. <em>What doesn't.</em></h1><p className="lead">The category model is a lightweight local baseline. This page shows a small synthetic development check—not a claim about accuracy on real inboxes.</p>

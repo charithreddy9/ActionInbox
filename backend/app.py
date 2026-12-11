@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel,Field
 
 from .nlp import analyze
+from . import commitments
 
 ROOT=Path(__file__).resolve().parents[1]
 DB_PATH=Path(os.getenv('ACTIONINBOX_DB',str(ROOT/'data'/'tasks.sqlite3')))
@@ -26,6 +27,7 @@ class MessageIn(BaseModel):
     reference_date:date|None=None
     subject:str=Field(default='',max_length=180)
 class TaskIn(BaseModel):
+    identity:str|None=Field(default=None,pattern=r"^[a-f0-9]{64}$")
     id:str=Field(pattern=r'^[a-f0-9]{20}$')
     message_hash:str=Field(pattern=r'^[a-f0-9]{64}$')
     title:str=Field(min_length=2,max_length=180)
@@ -53,6 +55,7 @@ def connection():
           category TEXT NOT NULL,priority TEXT NOT NULL,due_date TEXT,
           done INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL
         )''')
+        commitments.setup(db)
         db.commit()
         yield db
         db.commit()
@@ -72,8 +75,8 @@ def do_analyze(message:MessageIn):
 @app.get('/api/tasks')
 def get_tasks():
     with connection() as db:
-        rows=db.execute('SELECT * FROM tasks ORDER BY done ASC, CASE priority WHEN "high" THEN 0 WHEN "medium" THEN 1 ELSE 2 END, due_date IS NULL ASC, due_date ASC,created_at DESC').fetchall()
-    return [load_task(r) for r in rows]
+        rows=db.execute('SELECT tasks.*,history FROM tasks LEFT JOIN commitments ON task_id=tasks.id ORDER BY done ASC, CASE priority WHEN "high" THEN 0 WHEN "medium" THEN 1 ELSE 2 END, due_date IS NULL ASC, due_date ASC,created_at DESC').fetchall()
+    return [dict(load_task(r), history=json.loads(r["history"] or "[]")) for r in rows]
 
 @app.post('/api/tasks',status_code=201)
 def save_task(task:TaskIn):
@@ -83,6 +86,9 @@ def save_task(task:TaskIn):
             db.execute('''INSERT INTO tasks (id,message_hash,title,source_excerpt,subject,category,priority,due_date,created_at)
                   VALUES (?,?,?,?,?,?,?,?,?)''',(task.id,task.message_hash,task.title,task.source_excerpt,task.subject,task.category,task.priority,
                   str(task.due_date) if task.due_date else None,datetime.now(timezone.utc).isoformat()))
+            if task.identity:
+                db.execute("INSERT INTO commitments(task_id,identity) VALUES (?,?)",(task.id,task.identity))
+                commitments.record(db,task.id,"created",task.source_excerpt)
         except sqlite3.IntegrityError:raise HTTPException(409,'This suggestion was already added.')
         row=db.execute('SELECT * FROM tasks WHERE id=?',(task.id,)).fetchone()
     return load_task(row)
@@ -98,6 +104,8 @@ def edit_task(task_id:str,change:TaskEdit):
     with connection() as db:
         result=db.execute(f'UPDATE tasks SET {", ".join(fields)} WHERE id=?',values+[task_id])
         if result.rowcount==0:raise HTTPException(404,'Task not found.')
+        action = ("completed" if change.done else "reopened") if "done" in changes else "edited"
+        commitments.record(db,task_id,action)
         row=db.execute('SELECT * FROM tasks WHERE id=?',(task_id,)).fetchone()
     return load_task(row)
 
@@ -173,16 +181,22 @@ def ai_gmail(request:GmailAIIn):
     from .local_ai import EmailItem, analyze_emails, LocalAIUnavailable
     if len(set(request.message_ids))!=len(request.message_ids):
         raise HTTPException(422,"Choose distinct email messages.")
+    threads={}
     messages=[]
     try:
         for message_id in request.message_ids:
             msg=get_message(message_id)
             if msg["has_text"]:
+                threads[msg["id"]]=msg.get("thread_id")
                 messages.append(EmailItem(id=msg["id"],subject=msg["subject"],
                         body=msg["body"],sent_date=msg["reference_date"] or ""))
         if not messages:
             raise HTTPException(422,"No readable message bodies were selected.")
-        return analyze_emails(messages)
+        result=analyze_emails(messages)
+        with connection() as db:
+            saved={r["identity"]:r for r in db.execute(
+                "SELECT * FROM tasks JOIN commitments ON task_id=tasks.id")}
+        return commitments.reconcile(result,threads,saved)
     except GmailUnavailable as exc:raise HTTPException(503,str(exc)) from exc
     except LocalAIUnavailable as exc:raise HTTPException(503,str(exc)) from exc
 
@@ -198,3 +212,28 @@ def ai_text(request:TextAIIn):
         return analyze_emails([EmailItem(id="pasted_message",subject=request.subject,
            body=request.text,sent_date=str(request.reference_date or ""))])
     except LocalAIUnavailable as exc:raise HTTPException(503,str(exc)) from exc
+
+
+class Approval(BaseModel):
+    identity: str = Field(pattern=r"^[a-f0-9]{64}$")
+    revision: int = Field(ge=1)
+    action: Literal["completed", "cancelled", "rescheduled"]
+    due_date: date | None = None
+    excerpt: str = Field(min_length=8, max_length=350)
+
+
+@app.post("/api/tasks/{task_id}/approve")
+def approve_update(task_id: str, update: Approval):
+    move = update.action == "rescheduled"
+    if move != bool(update.due_date) or not update.excerpt.strip():
+        raise HTTPException(422, "Check the date and supporting excerpt.")
+    with connection() as db:
+        result = db.execute("""UPDATE tasks SET done=?,due_date=COALESCE(?,due_date)
+            WHERE id=? AND done=0 AND EXISTS (
+                SELECT 1 FROM commitments WHERE task_id=tasks.id AND identity=? AND revision=?
+            )""", (int(not move), update.due_date.isoformat() if move else None,
+                   task_id, update.identity, update.revision))
+        if not result.rowcount:
+            raise HTTPException(409, "Task changed. Scan again before approving.")
+        commitments.record(db, task_id, update.action, update.excerpt)
+    return {"approved": True}

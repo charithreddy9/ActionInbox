@@ -216,8 +216,9 @@ def analyze_emails(emails: list[EmailItem]) -> dict:
         raise LocalAIUnavailable("Local AI output didn't match the expected task format. Retry or use another model.") from exc
 
     lookup = {m.id: m for m in emails}
-    suggestions, skipped, seen_keys = [], 0, set()
+    suggestions, skipped, seen_keys = [], 0, {}
     statuses = []
+    closures = []
     for event in reply.events:
         if event.status not in STATUS or event.priority not in PRIORITIES:
             skipped += 1
@@ -233,11 +234,14 @@ def analyze_emails(emails: list[EmailItem]) -> dict:
             if _norm(event.evidence) in _norm(lookup[src_id].subject + "\n" +
                                              lookup[src_id].body[:MAX_EMAIL_CHARS])
         ]
-        if not supported:
+        if not supported or not _norm(event.evidence):
             skipped += 1
             continue
         statuses.append({"title": event.title, "status": event.status,
                          "source_ids": sources})
+        if event.status in {"completed", "cancelled"}:
+            closures.append(dict(status=event.status, source_ids=sources,
+                                 source_excerpt=event.evidence, event_key=_norm(event.event_key)))
         if event.status not in ACTIONABLE:
             continue
         category = _clean_category(event.category)
@@ -251,8 +255,11 @@ def analyze_emails(emails: list[EmailItem]) -> dict:
         event_key = _norm(event.event_key) or _norm(event.evidence)[:130]
         digest = hashlib.sha256((source_key + "|" + event_key).encode()).hexdigest()
         if digest in seen_keys:
+            if seen_keys[digest] != due_date:
+                suggestions = [s for s in suggestions if s["message_hash"] != digest]
+                skipped += 1
             continue
-        seen_keys.add(digest)
+        seen_keys[digest] = due_date
         reasons = [event.reason or "Model-suggested action; verify the email"]
         reasons.append("Evidence checked against selected email text")
         if due_date:
@@ -267,9 +274,9 @@ def analyze_emails(emails: list[EmailItem]) -> dict:
             "date_expression": None, "model_score": None,
             "needs_review": True, "reasons": reasons,
             "status": event.status, "source_count": len(sources),
-            "source_ids": sources, "engine": "local_llm",
+            "event_key": _norm(event.event_key), "source_ids": sources, "engine": "local_llm",
         })
-    return {"suggestions": suggestions, "task_count": len(suggestions),
+    return {"closures": closures, "suggestions": suggestions, "task_count": len(suggestions),
             "events_detected": len(reply.events), "non_actionable_events":
                 sum(1 for s in statuses if s["status"] not in ACTIONABLE),
             "discarded_unsupported": skipped, "model": MODEL,

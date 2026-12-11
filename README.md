@@ -2,7 +2,38 @@
 
 **Local-first email intelligence: find actionable requests, organize deadlines, and review every task before saving.**
 
-**Current development branch:** [`feature/llm-email-intelligence`](https://github.com/charithreddy9/ActionInbox/tree/feature/llm-email-intelligence) · [Stable baseline (`main`)](https://github.com/charithreddy9/ActionInbox/tree/main)
+## Commitment Intelligence preview
+
+On `feature/commitment-intelligence`, approve a new task from a Gmail Local AI scan.
+Scan a later message from the same thread. If the model returns the same nonempty
+event key, a changed deadline, completion or cancellation can appear for review.
+Check the quote, then approve or dismiss. Open **Commitment history** on the board
+to see dates and excerpts. Cancellation closes a task and remains distinct in history.
+Dismissal lasts for this scan. Task deletion removes linked history.
+
+Matching uses a local hash of the thread ID and model key. Older tasks, pastes,
+cross-thread groups and missing keys have no automatic link. Keys can drift or
+collide. Old messages can propose outdated changes. Check the source before approval.
+Only dates are tracked, so time-only changes are outside this preview.
+
+### Evaluate locally
+
+With Ollama running and the configured model installed, run from the repository root.
+
+```sh
+python -m backend.evaluate_commitments
+python -m backend.evaluate_local_ai
+```
+
+The first command simulates saving a first proposal in memory and analyzing a
+follow-up. It runs six scenarios across 15 fictional providers (up to 180 model
+calls). Check `data/commitment-evaluation.json` for expected and predicted changes,
+unexpected tasks, false updates, errors and timing. The scenarios reuse templates.
+No Gmail access is needed. A negative case can pass if the model emits nothing.
+The second command runs the separate 18-case extraction evaluation.
+`python -m pytest -q` uses simulated responses and cannot measure model accuracy.
+
+**Base development branch:** [`feature/llm-email-intelligence`](https://github.com/charithreddy9/ActionInbox/tree/feature/llm-email-intelligence) · [Stable baseline (`main`)](https://github.com/charithreddy9/ActionInbox/tree/main)
 
 [![v5 backend and frontend CI](https://github.com/charithreddy9/ActionInbox/actions/workflows/ci.yml/badge.svg?branch=feature%2Fllm-email-intelligence)](https://github.com/charithreddy9/ActionInbox/actions/workflows/ci.yml?query=branch%3Afeature%2Fllm-email-intelligence)
 

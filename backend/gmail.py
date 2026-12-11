@@ -238,6 +238,7 @@ def get_message(message_id):
         body = extract_body(payload)
         return {
             "id": message_id,
+            "thread_id": message.get("threadId"),
             "subject": _header(payload, "Subject") or "(No subject)",
             "sender": _header(payload, "From"),
             "date": _header(payload, "Date"),
