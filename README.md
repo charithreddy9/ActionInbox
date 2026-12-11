@@ -18,6 +18,12 @@ Only dates are tracked, so time-only changes are outside this preview.
 
 ### Evaluate locally
 
+Open **ML evaluation → Commitment intelligence** after generating a report.
+Use **Refresh report** to reload local results without running the model again.
+Filter by scenario or expand failures to compare expected and predicted actions.
+Median analysis measures successful extraction calls including validation. Older
+reports show a dash for unavailable timings. Median case includes failed runs.
+
 With Ollama running and the configured model installed, run from the repository root.
 
 ```sh

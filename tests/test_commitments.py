@@ -83,3 +83,20 @@ def test_conflicting_or_unlinked_events(monkeypatch):
     events[:] = [dict(move, event_key="")]
     draft, = reconcile(local_ai.analyze_emails([msg]), {"a": "thread"}, {})["suggestions"]
     assert "identity" not in draft
+
+
+def test_local_dashboard_report(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "ROOT", tmp_path)
+    url = "/api/evaluation/commitments"
+    assert client.get(url).json() is None
+    path = tmp_path / "data" / "commitment-evaluation.json"
+    path.parent.mkdir()
+    path.write_text('{"results":[]}')
+    assert client.get(url).status_code == 422
+    case = dict(provider="Test", scenario="repeat", expected=None, predicted=[],
+                passed=True, error=None, extra_tasks=0, seconds=1.2)
+    path.write_text(json.dumps(dict(model="fixture", results=[case])))
+    assert client.get(url).json()["results"][0]["analysis_seconds"] == []
+    case.update(analysis_seconds=[0.2, 0.8])
+    path.write_text(json.dumps(dict(model="fixture", results=[case])))
+    assert client.get(url).json()["results"][0]["analysis_seconds"] == [0.2, 0.8]

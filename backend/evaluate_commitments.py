@@ -38,17 +38,33 @@ def evaluate(analyze=analyze_emails):
         start = time.perf_counter()
         row = dict(provider=provider, scenario=kind, expected=expected, passed=False,
                    error=None, predicted=[], extra_tasks=0)
+        row["analysis_seconds"] = []
+
+        def timed(emails):
+            before = time.perf_counter()
+            result = analyze(emails)
+            row["analysis_seconds"].append(round(time.perf_counter() - before, 3))
+            return result
+
         try:
-            first = scan(analyze, original, "first", "t", {})
+            first = scan(timed, original, "first", "t", {})
             drafts = first["suggestions"]
             if len(drafts) != 1 or not drafts[0].get("identity") or drafts[0]["due_date"] != "2027-03-10":
                 row["error"] = "initial task, date or identity missing/incorrect"
             else:
                 task = dict(drafts[0], revision=1, done=False)
-                second = scan(analyze, followup, "second", "u" if kind == "other_thread" else "t",
+                second = scan(timed, followup, "second", "u" if kind == "other_thread" else "t",
                               {task["identity"]: task})
                 actions = [u["action"] for u in second["updates"]]
                 row.update(predicted=actions, extra_tasks=second["task_count"])
+                if second["conflicts"]:
+                    row["detail"] = "Conflicting events"
+                elif second["discarded_unsupported"]:
+                    row["detail"] = "Unsupported evidence"
+                elif actions == ["rescheduled"] and expected == "rescheduled":
+                    actual = second["updates"][0]["due_date"]
+                    if actual != "2027-03-17":
+                        row["detail"] = f"Expected March 17, 2027, got {actual}"
                 row["passed"] = (
                     actions == ([expected] if expected else [])
                     and not second["task_count"] and not second["conflicts"]

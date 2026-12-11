@@ -237,3 +237,32 @@ def approve_update(task_id: str, update: Approval):
             raise HTTPException(409, "Task changed. Scan again before approving.")
         commitments.record(db, task_id, update.action, update.excerpt)
     return {"approved": True}
+
+
+class CommitmentCase(BaseModel):
+    provider: str
+    scenario: str
+    expected: str | None
+    predicted: list[str]
+    passed: bool
+    error: str | None
+    extra_tasks: int = Field(ge=0)
+    seconds: float = Field(ge=0, allow_inf_nan=False)
+    analysis_seconds: list[float] = Field(default_factory=list)
+    detail: str = ""
+
+
+class CommitmentReport(BaseModel):
+    model: str
+    results: list[CommitmentCase] = Field(min_length=1)
+
+
+@app.get("/api/evaluation/commitments")
+def commitment_report():
+    path = ROOT / "data" / "commitment-evaluation.json"
+    try:
+        return CommitmentReport.model_validate_json(path.read_bytes(), strict=True)
+    except FileNotFoundError:
+        return None
+    except (ValueError, OSError) as exc:
+        raise HTTPException(422, "Cannot read the report. Regenerate it and refresh.") from exc
